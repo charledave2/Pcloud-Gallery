@@ -18,7 +18,17 @@ interface PCloudApi {
         @Query("username") username: String,
         @Query("password") password: String,
         @Query("getauth") getAuth: Int = 1,
-        @Query("logout") logout: Int = 0
+        @Query("logout") logout: Int = 0,
+        @Query("code") code: String? = null,
+        @Query("trustdevice") trustDevice: Int? = null
+    ): UserInfoResponse
+
+    @GET("tfa_login")
+    suspend fun loginWithTfaToken(
+        @Query("tfatoken") tfaToken: String,
+        @Query("code") code: String,
+        @Query("getauth") getAuth: Int = 1,
+        @Query("trustdevice") trustDevice: Int = 1
     ): UserInfoResponse
 
     @GET("userinfo")

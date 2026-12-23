@@ -261,6 +261,7 @@ import com.pcloud.directgallery.data.api.PCloudRegion
 import com.pcloud.directgallery.data.db.FolderWithCount
 import com.pcloud.directgallery.data.db.MediaEntity
 import com.pcloud.directgallery.data.db.SyncStateEntity
+import com.pcloud.directgallery.data.repository.CredentialLoginResult
 import com.pcloud.directgallery.data.repository.GalleryRepository
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -270,16 +271,16 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
-enum class AuthMode { ACCESS_TOKEN, CREDENTIALS }
-
 enum class MediaFilter { ALL, PHOTOS, VIDEOS }
 
 data class AuthUiState(
-    val mode: AuthMode = AuthMode.ACCESS_TOKEN,
     val region: PCloudRegion = PCloudRegion.US,
-    val accessToken: String = "",
     val email: String = "",
     val password: String = "",
+    val tfaRequired: Boolean = false,
+    val tfaCode: String = "",
+    val pendingTfaToken: String? = null,
+    val infoMessage: String? = null,
     val isLoading: Boolean = false,
     val errorMessage: String? = null
 )
@@ -290,30 +291,100 @@ class AuthViewModel(private val repository: GalleryRepository) : ViewModel() {
     )
     val uiState: StateFlow<AuthUiState> = _uiState.asStateFlow()
 
-    fun setMode(mode: AuthMode) = _uiState.update { it.copy(mode = mode, errorMessage = null) }
+    fun setRegion(region: PCloudRegion) = _uiState.update {
+        it.copy(
+            region = region,
+            errorMessage = null,
+            infoMessage = null,
+            tfaRequired = false,
+            tfaCode = "",
+            pendingTfaToken = null
+        )
+    }
 
-    fun setRegion(region: PCloudRegion) = _uiState.update { it.copy(region = region, errorMessage = null) }
+    fun onEmailChanged(value: String) = _uiState.update {
+        it.copy(
+            email = value,
+            errorMessage = null,
+            infoMessage = null,
+            tfaRequired = false,
+            tfaCode = "",
+            pendingTfaToken = null
+        )
+    }
 
-    fun onTokenChanged(value: String) = _uiState.update { it.copy(accessToken = value, errorMessage = null) }
+    fun onPasswordChanged(value: String) = _uiState.update {
+        it.copy(
+            password = value,
+            errorMessage = null,
+            infoMessage = null,
+            tfaRequired = false,
+            tfaCode = "",
+            pendingTfaToken = null
+        )
+    }
 
-    fun onEmailChanged(value: String) = _uiState.update { it.copy(email = value, errorMessage = null) }
+    fun onTfaCodeChanged(value: String) {
+        val digitsOnly = value.filter { it.isDigit() }.take(8)
+        _uiState.update { it.copy(tfaCode = digitsOnly, errorMessage = null) }
+    }
 
-    fun onPasswordChanged(value: String) = _uiState.update { it.copy(password = value, errorMessage = null) }
+    fun toggleManualTfaField() {
+        _uiState.update {
+            it.copy(
+                tfaRequired = !it.tfaRequired,
+                tfaCode = "",
+                pendingTfaToken = null,
+                errorMessage = null,
+                infoMessage = null
+            )
+        }
+    }
 
     fun signIn(onSuccess: () -> Unit) {
         val state = _uiState.value
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, errorMessage = null) }
-            val result = when (state.mode) {
-                AuthMode.ACCESS_TOKEN -> repository.loginWithAccessToken(state.accessToken, state.region)
-                AuthMode.CREDENTIALS -> repository.loginWithCredentials(state.email, state.password, state.region)
-            }
-            result.onSuccess {
-                _uiState.update { it.copy(isLoading = false) }
-                onSuccess()
-            }.onFailure { err ->
+            _uiState.update { it.copy(isLoading = true, errorMessage = null, infoMessage = null) }
+            if (state.tfaRequired && state.tfaCode.isBlank()) {
                 _uiState.update {
-                    it.copy(isLoading = false, errorMessage = err.message ?: "Sign in failed.")
+                    it.copy(
+                        isLoading = false,
+                        errorMessage = "Enter the 6-digit 2FA verification code."
+                    )
+                }
+                return@launch
+            }
+            when (
+                val result = repository.loginWithCredentials(
+                    email = state.email,
+                    password = state.password,
+                    region = state.region,
+                    tfaCode = state.tfaCode.takeIf { state.tfaRequired && it.isNotBlank() },
+                    pendingTfaToken = state.pendingTfaToken
+                )
+            ) {
+                is CredentialLoginResult.Success -> {
+                    _uiState.update { it.copy(isLoading = false, tfaRequired = false, tfaCode = "") }
+                    onSuccess()
+                }
+                is CredentialLoginResult.TwoFactorRequired -> {
+                    _uiState.update {
+                        it.copy(
+                            isLoading = false,
+                            tfaRequired = true,
+                            pendingTfaToken = result.tfaToken,
+                            infoMessage = result.message,
+                            errorMessage = null
+                        )
+                    }
+                }
+                is CredentialLoginResult.Error -> {
+                    _uiState.update {
+                        it.copy(
+                            isLoading = false,
+                            errorMessage = result.message
+                        )
+                    }
                 }
             }
         }
@@ -524,7 +595,6 @@ import com.pcloud.directgallery.ui.theme.OledHairline
 import com.pcloud.directgallery.ui.theme.OledSurface
 import com.pcloud.directgallery.ui.theme.OledTextPrimary
 import com.pcloud.directgallery.ui.theme.OledTextSecondary
-import com.pcloud.directgallery.ui.viewmodel.AuthMode
 import com.pcloud.directgallery.ui.viewmodel.AuthViewModel
 
 @Composable
@@ -556,34 +626,6 @@ fun LoginScreen(
         )
 
         Spacer(modifier = Modifier.height(32.dp))
-
-        // Auth Mode Selector
-        Text(text = "Authentication", style = MaterialTheme.typography.labelMedium)
-        Spacer(modifier = Modifier.height(8.dp))
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(10.dp))
-                .background(OledSurface)
-                .border(1.dp, OledHairline, RoundedCornerShape(10.dp))
-                .padding(4.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            SegmentedOption(
-                label = "Access Token",
-                selected = state.mode == AuthMode.ACCESS_TOKEN,
-                onClick = { viewModel.setMode(AuthMode.ACCESS_TOKEN) },
-                modifier = Modifier.weight(1f)
-            )
-            SegmentedOption(
-                label = "Email & Password",
-                selected = state.mode == AuthMode.CREDENTIALS,
-                onClick = { viewModel.setMode(AuthMode.CREDENTIALS) },
-                modifier = Modifier.weight(1f)
-            )
-        }
-
-        Spacer(modifier = Modifier.height(20.dp))
 
         // Region Selector
         Text(text = "pCloud Region", style = MaterialTheme.typography.labelMedium)
@@ -623,41 +665,51 @@ fun LoginScreen(
             cursorColor = OledAccent
         )
 
-        if (state.mode == AuthMode.ACCESS_TOKEN) {
-            OutlinedTextField(
-                value = state.accessToken,
-                onValueChange = viewModel::onTokenChanged,
-                label = { Text("pCloud Access Token") },
-                singleLine = true,
-                colors = fieldColors,
-                modifier = Modifier.fillMaxWidth()
-            )
-            Spacer(modifier = Modifier.height(6.dp))
-            Text(
-                text = "Recommended for accounts with 2FA enabled.",
-                style = MaterialTheme.typography.bodySmall
-            )
-        } else {
-            OutlinedTextField(
-                value = state.email,
-                onValueChange = viewModel::onEmailChanged,
-                label = { Text("Account Email") },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
-                colors = fieldColors,
-                modifier = Modifier.fillMaxWidth()
-            )
+        OutlinedTextField(
+            value = state.email,
+            onValueChange = viewModel::onEmailChanged,
+            label = { Text("Account Email") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+            colors = fieldColors,
+            modifier = Modifier.fillMaxWidth()
+        )
+        Spacer(modifier = Modifier.height(12.dp))
+        OutlinedTextField(
+            value = state.password,
+            onValueChange = viewModel::onPasswordChanged,
+            label = { Text("Password") },
+            singleLine = true,
+            visualTransformation = PasswordVisualTransformation(),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+            colors = fieldColors,
+            modifier = Modifier.fillMaxWidth()
+        )
+        if (state.tfaRequired) {
             Spacer(modifier = Modifier.height(12.dp))
             OutlinedTextField(
-                value = state.password,
-                onValueChange = viewModel::onPasswordChanged,
-                label = { Text("Password") },
+                value = state.tfaCode,
+                onValueChange = viewModel::onTfaCodeChanged,
+                label = { Text("2FA Verification Code") },
+                placeholder = { Text("6-digit code") },
                 singleLine = true,
-                visualTransformation = PasswordVisualTransformation(),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 colors = fieldColors,
                 modifier = Modifier.fillMaxWidth()
             )
+        } else {
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = "Have 2FA enabled? Enter a verification code",
+                style = MaterialTheme.typography.bodySmall,
+                color = OledAccent,
+                modifier = Modifier.clickable(onClick = viewModel::toggleManualTfaField)
+            )
+        }
+
+        state.infoMessage?.let { info ->
+            Spacer(modifier = Modifier.height(12.dp))
+            Text(text = info, color = OledAccent, style = MaterialTheme.typography.bodySmall)
         }
 
         state.errorMessage?.let { error ->
@@ -687,7 +739,7 @@ fun LoginScreen(
                 )
             } else {
                 Text(
-                    text = "Connect & Sync",
+                    text = if (state.tfaRequired) "Verify & Connect" else "Connect & Sync",
                     fontWeight = FontWeight.SemiBold
                 )
             }

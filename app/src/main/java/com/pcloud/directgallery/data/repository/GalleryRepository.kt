@@ -24,6 +24,15 @@ data class SyncSummary(
     val changedCount: Int
 )
 
+sealed interface CredentialLoginResult {
+    data class Success(val session: SavedSession) : CredentialLoginResult
+    data class TwoFactorRequired(
+        val tfaToken: String?,
+        val message: String
+    ) : CredentialLoginResult
+    data class Error(val message: String) : CredentialLoginResult
+}
+
 class GalleryRepository(
     private val api: PCloudApi,
     private val database: GalleryDatabase,
@@ -70,27 +79,103 @@ class GalleryRepository(
     suspend fun loginWithCredentials(
         email: String,
         password: String,
-        region: PCloudRegion
-    ): Result<SavedSession> = withContext(Dispatchers.IO) {
-        runCatching {
-            val cleanEmail = email.trim()
-            require(cleanEmail.isNotEmpty() && password.isNotEmpty()) {
-                "Email and password are required."
-            }
-            authStore.setRegion(region)
-            val info = api.loginWithCredentials(username = cleanEmail, password = password, getAuth = 1)
-            if (info.result != 0 || info.auth.isNullOrBlank()) {
-                error(info.error ?: "Invalid credentials (code ${info.result}).")
-            }
-            val session = SavedSession(
-                token = info.auth,
-                tokenKind = TokenKind.SESSION_AUTH_TOKEN,
-                region = region,
-                email = info.email ?: cleanEmail
-            )
-            authStore.saveSession(session.token, session.tokenKind, session.region, session.email)
-            session
+        region: PCloudRegion,
+        tfaCode: String? = null,
+        pendingTfaToken: String? = null
+    ): CredentialLoginResult = withContext(Dispatchers.IO) {
+        val cleanEmail = email.trim()
+        val cleanCode = tfaCode?.trim()?.filter { it.isDigit() }?.takeIf { it.isNotEmpty() }
+
+        if (cleanEmail.isEmpty() || password.isEmpty()) {
+            return@withContext CredentialLoginResult.Error("Email and password are required.")
         }
+
+        authStore.setRegion(region)
+
+        try {
+            // If we have a pending tfatoken from the first step, try /tfa_login first.
+            val response = if (!pendingTfaToken.isNullOrBlank() && cleanCode != null) {
+                val tfaResp = runCatching {
+                    api.loginWithTfaToken(
+                        tfaToken = pendingTfaToken,
+                        code = cleanCode,
+                        getAuth = 1,
+                        trustDevice = 1
+                    )
+                }.getOrNull()
+
+                if (tfaResp != null && tfaResp.result == 0 && !tfaResp.auth.isNullOrBlank()) {
+                    tfaResp
+                } else {
+                    api.loginWithCredentials(
+                        username = cleanEmail,
+                        password = password,
+                        getAuth = 1,
+                        logout = 0,
+                        code = cleanCode,
+                        trustDevice = 1
+                    )
+                }
+            } else {
+                api.loginWithCredentials(
+                    username = cleanEmail,
+                    password = password,
+                    getAuth = 1,
+                    logout = 0,
+                    code = cleanCode,
+                    trustDevice = if (cleanCode != null) 1 else null
+                )
+            }
+
+            if (response.result == 0 && !response.auth.isNullOrBlank()) {
+                val session = SavedSession(
+                    token = response.auth,
+                    tokenKind = TokenKind.SESSION_AUTH_TOKEN,
+                    region = region,
+                    email = response.email ?: cleanEmail
+                )
+                authStore.saveSession(session.token, session.tokenKind, session.region, session.email)
+                return@withContext CredentialLoginResult.Success(session)
+            }
+
+            val returnedTfaToken = response.tfaToken ?: response.token
+            val errorText = response.error.orEmpty()
+            val needsTwoFactor = isTwoFactorResponse(response.result, errorText, returnedTfaToken)
+
+            if (needsTwoFactor && cleanCode == null) {
+                return@withContext CredentialLoginResult.TwoFactorRequired(
+                    tfaToken = returnedTfaToken,
+                    message = "Two-factor authentication is enabled. Enter your 6-digit verification code."
+                )
+            }
+
+            if (needsTwoFactor && cleanCode != null) {
+                return@withContext CredentialLoginResult.Error(
+                    if (errorText.isNotBlank()) errorText
+                    else "Invalid 2FA code. Check your authenticator app and try again."
+                )
+            }
+
+            return@withContext CredentialLoginResult.Error(
+                if (errorText.isNotBlank()) errorText
+                else "Invalid credentials (code ${response.result})."
+            )
+        } catch (err: Exception) {
+            return@withContext CredentialLoginResult.Error(
+                err.message ?: "Unable to connect to ${region.host}."
+            )
+        }
+    }
+
+    private fun isTwoFactorResponse(result: Int, errorText: String, tfaToken: String?): Boolean {
+        if (!tfaToken.isNullOrBlank()) return true
+        if (result in setOf(1022, 2094, 2261, 2294, 2297)) return true
+        val lower = errorText.lowercase()
+        return lower.contains("'code'") ||
+            lower.contains("2fa") ||
+            lower.contains("two-factor") ||
+            lower.contains("two factor") ||
+            lower.contains("tfa")
     }
 
     suspend fun logout() = withContext(Dispatchers.IO) {

@@ -8,6 +8,8 @@ data class UserInfoResponse(
     @SerializedName("userid") val userId: Long? = null,
     @SerializedName("email") val email: String? = null,
     @SerializedName("auth") val auth: String? = null,
+    @SerializedName("tfatoken") val tfaToken: String? = null,
+    @SerializedName("token") val token: String? = null,
     @SerializedName("quota") val quota: Long = 0L,
     @SerializedName("usedquota") val usedQuota: Long = 0L
 )

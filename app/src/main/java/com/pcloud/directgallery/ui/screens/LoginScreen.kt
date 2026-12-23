@@ -43,7 +43,6 @@ import com.pcloud.directgallery.ui.theme.OledHairline
 import com.pcloud.directgallery.ui.theme.OledSurface
 import com.pcloud.directgallery.ui.theme.OledTextPrimary
 import com.pcloud.directgallery.ui.theme.OledTextSecondary
-import com.pcloud.directgallery.ui.viewmodel.AuthMode
 import com.pcloud.directgallery.ui.viewmodel.AuthViewModel
 
 @Composable
@@ -75,34 +74,6 @@ fun LoginScreen(
         )
 
         Spacer(modifier = Modifier.height(32.dp))
-
-        // Auth Mode Selector
-        Text(text = "Authentication", style = MaterialTheme.typography.labelMedium)
-        Spacer(modifier = Modifier.height(8.dp))
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(10.dp))
-                .background(OledSurface)
-                .border(1.dp, OledHairline, RoundedCornerShape(10.dp))
-                .padding(4.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            SegmentedOption(
-                label = "Access Token",
-                selected = state.mode == AuthMode.ACCESS_TOKEN,
-                onClick = { viewModel.setMode(AuthMode.ACCESS_TOKEN) },
-                modifier = Modifier.weight(1f)
-            )
-            SegmentedOption(
-                label = "Email & Password",
-                selected = state.mode == AuthMode.CREDENTIALS,
-                onClick = { viewModel.setMode(AuthMode.CREDENTIALS) },
-                modifier = Modifier.weight(1f)
-            )
-        }
-
-        Spacer(modifier = Modifier.height(20.dp))
 
         // Region Selector
         Text(text = "pCloud Region", style = MaterialTheme.typography.labelMedium)
@@ -142,41 +113,51 @@ fun LoginScreen(
             cursorColor = OledAccent
         )
 
-        if (state.mode == AuthMode.ACCESS_TOKEN) {
-            OutlinedTextField(
-                value = state.accessToken,
-                onValueChange = viewModel::onTokenChanged,
-                label = { Text("pCloud Access Token") },
-                singleLine = true,
-                colors = fieldColors,
-                modifier = Modifier.fillMaxWidth()
-            )
-            Spacer(modifier = Modifier.height(6.dp))
-            Text(
-                text = "Recommended for accounts with 2FA enabled.",
-                style = MaterialTheme.typography.bodySmall
-            )
-        } else {
-            OutlinedTextField(
-                value = state.email,
-                onValueChange = viewModel::onEmailChanged,
-                label = { Text("Account Email") },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
-                colors = fieldColors,
-                modifier = Modifier.fillMaxWidth()
-            )
+        OutlinedTextField(
+            value = state.email,
+            onValueChange = viewModel::onEmailChanged,
+            label = { Text("Account Email") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+            colors = fieldColors,
+            modifier = Modifier.fillMaxWidth()
+        )
+        Spacer(modifier = Modifier.height(12.dp))
+        OutlinedTextField(
+            value = state.password,
+            onValueChange = viewModel::onPasswordChanged,
+            label = { Text("Password") },
+            singleLine = true,
+            visualTransformation = PasswordVisualTransformation(),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+            colors = fieldColors,
+            modifier = Modifier.fillMaxWidth()
+        )
+        if (state.tfaRequired) {
             Spacer(modifier = Modifier.height(12.dp))
             OutlinedTextField(
-                value = state.password,
-                onValueChange = viewModel::onPasswordChanged,
-                label = { Text("Password") },
+                value = state.tfaCode,
+                onValueChange = viewModel::onTfaCodeChanged,
+                label = { Text("2FA Verification Code") },
+                placeholder = { Text("6-digit code") },
                 singleLine = true,
-                visualTransformation = PasswordVisualTransformation(),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 colors = fieldColors,
                 modifier = Modifier.fillMaxWidth()
             )
+        } else {
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = "Have 2FA enabled? Enter a verification code",
+                style = MaterialTheme.typography.bodySmall,
+                color = OledAccent,
+                modifier = Modifier.clickable(onClick = viewModel::toggleManualTfaField)
+            )
+        }
+
+        state.infoMessage?.let { info ->
+            Spacer(modifier = Modifier.height(12.dp))
+            Text(text = info, color = OledAccent, style = MaterialTheme.typography.bodySmall)
         }
 
         state.errorMessage?.let { error ->
@@ -206,7 +187,7 @@ fun LoginScreen(
                 )
             } else {
                 Text(
-                    text = "Connect & Sync",
+                    text = if (state.tfaRequired) "Verify & Connect" else "Connect & Sync",
                     fontWeight = FontWeight.SemiBold
                 )
             }

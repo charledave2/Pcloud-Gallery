@@ -7,6 +7,7 @@ import com.pcloud.directgallery.data.api.PCloudRegion
 import com.pcloud.directgallery.data.db.FolderWithCount
 import com.pcloud.directgallery.data.db.MediaEntity
 import com.pcloud.directgallery.data.db.SyncStateEntity
+import com.pcloud.directgallery.data.repository.CredentialLoginResult
 import com.pcloud.directgallery.data.repository.GalleryRepository
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -16,16 +17,16 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
-enum class AuthMode { ACCESS_TOKEN, CREDENTIALS }
-
 enum class MediaFilter { ALL, PHOTOS, VIDEOS }
 
 data class AuthUiState(
-    val mode: AuthMode = AuthMode.ACCESS_TOKEN,
     val region: PCloudRegion = PCloudRegion.US,
-    val accessToken: String = "",
     val email: String = "",
     val password: String = "",
+    val tfaRequired: Boolean = false,
+    val tfaCode: String = "",
+    val pendingTfaToken: String? = null,
+    val infoMessage: String? = null,
     val isLoading: Boolean = false,
     val errorMessage: String? = null
 )
@@ -36,30 +37,100 @@ class AuthViewModel(private val repository: GalleryRepository) : ViewModel() {
     )
     val uiState: StateFlow<AuthUiState> = _uiState.asStateFlow()
 
-    fun setMode(mode: AuthMode) = _uiState.update { it.copy(mode = mode, errorMessage = null) }
+    fun setRegion(region: PCloudRegion) = _uiState.update {
+        it.copy(
+            region = region,
+            errorMessage = null,
+            infoMessage = null,
+            tfaRequired = false,
+            tfaCode = "",
+            pendingTfaToken = null
+        )
+    }
 
-    fun setRegion(region: PCloudRegion) = _uiState.update { it.copy(region = region, errorMessage = null) }
+    fun onEmailChanged(value: String) = _uiState.update {
+        it.copy(
+            email = value,
+            errorMessage = null,
+            infoMessage = null,
+            tfaRequired = false,
+            tfaCode = "",
+            pendingTfaToken = null
+        )
+    }
 
-    fun onTokenChanged(value: String) = _uiState.update { it.copy(accessToken = value, errorMessage = null) }
+    fun onPasswordChanged(value: String) = _uiState.update {
+        it.copy(
+            password = value,
+            errorMessage = null,
+            infoMessage = null,
+            tfaRequired = false,
+            tfaCode = "",
+            pendingTfaToken = null
+        )
+    }
 
-    fun onEmailChanged(value: String) = _uiState.update { it.copy(email = value, errorMessage = null) }
+    fun onTfaCodeChanged(value: String) {
+        val digitsOnly = value.filter { it.isDigit() }.take(8)
+        _uiState.update { it.copy(tfaCode = digitsOnly, errorMessage = null) }
+    }
 
-    fun onPasswordChanged(value: String) = _uiState.update { it.copy(password = value, errorMessage = null) }
+    fun toggleManualTfaField() {
+        _uiState.update {
+            it.copy(
+                tfaRequired = !it.tfaRequired,
+                tfaCode = "",
+                pendingTfaToken = null,
+                errorMessage = null,
+                infoMessage = null
+            )
+        }
+    }
 
     fun signIn(onSuccess: () -> Unit) {
         val state = _uiState.value
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, errorMessage = null) }
-            val result = when (state.mode) {
-                AuthMode.ACCESS_TOKEN -> repository.loginWithAccessToken(state.accessToken, state.region)
-                AuthMode.CREDENTIALS -> repository.loginWithCredentials(state.email, state.password, state.region)
-            }
-            result.onSuccess {
-                _uiState.update { it.copy(isLoading = false) }
-                onSuccess()
-            }.onFailure { err ->
+            _uiState.update { it.copy(isLoading = true, errorMessage = null, infoMessage = null) }
+            if (state.tfaRequired && state.tfaCode.isBlank()) {
                 _uiState.update {
-                    it.copy(isLoading = false, errorMessage = err.message ?: "Sign in failed.")
+                    it.copy(
+                        isLoading = false,
+                        errorMessage = "Enter the 6-digit 2FA verification code."
+                    )
+                }
+                return@launch
+            }
+            when (
+                val result = repository.loginWithCredentials(
+                    email = state.email,
+                    password = state.password,
+                    region = state.region,
+                    tfaCode = state.tfaCode.takeIf { state.tfaRequired && it.isNotBlank() },
+                    pendingTfaToken = state.pendingTfaToken
+                )
+            ) {
+                is CredentialLoginResult.Success -> {
+                    _uiState.update { it.copy(isLoading = false, tfaRequired = false, tfaCode = "") }
+                    onSuccess()
+                }
+                is CredentialLoginResult.TwoFactorRequired -> {
+                    _uiState.update {
+                        it.copy(
+                            isLoading = false,
+                            tfaRequired = true,
+                            pendingTfaToken = result.tfaToken,
+                            infoMessage = result.message,
+                            errorMessage = null
+                        )
+                    }
+                }
+                is CredentialLoginResult.Error -> {
+                    _uiState.update {
+                        it.copy(
+                            isLoading = false,
+                            errorMessage = result.message
+                        )
+                    }
                 }
             }
         }

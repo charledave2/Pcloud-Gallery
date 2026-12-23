@@ -12,7 +12,6 @@ import {
   ChevronRight,
 } from 'lucide-react';
 import type {
-  AuthMode,
   DiffLogEntry,
   MediaFilter,
   PCloudRegion,
@@ -127,10 +126,11 @@ export function GallerySimulator({
   onRecordFileLinkCall,
 }: GallerySimulatorProps) {
   const [screen, setScreen] = useState<SimulatorScreen>('login');
-  const [authMode, setAuthMode] = useState<AuthMode>('token');
-  const [accessToken, setAccessToken] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [tfaRequired, setTfaRequired] = useState(false);
+  const [tfaCode, setTfaCode] = useState('');
+  const [loginInfo, setLoginInfo] = useState<string | null>(null);
   const [loginError, setLoginError] = useState<string | null>(null);
   const [isLoggingIn, setIsLoggingIn] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
@@ -169,15 +169,16 @@ export function GallerySimulator({
 
   const handleLogin = (e: React.FormEvent) => {
     e.preventDefault();
-    if (authMode === 'token' && !accessToken.trim()) {
-      setLoginError('Enter a pCloud access token or use the demo session.');
-      return;
-    }
-    if (authMode === 'credentials' && (!email.trim() || !password.trim())) {
+    if (!email.trim() || !password.trim()) {
       setLoginError('Enter both email and password or use the demo session.');
       return;
     }
+    if (tfaRequired && !tfaCode.trim()) {
+      setLoginError('Enter the 6-digit 2FA verification code.');
+      return;
+    }
     setLoginError(null);
+    setLoginInfo(null);
     setIsLoggingIn(true);
     setTimeout(() => {
       setIsLoggingIn(false);
@@ -187,12 +188,10 @@ export function GallerySimulator({
 
   const handleDemoFill = () => {
     setLoginError(null);
-    if (authMode === 'token') {
-      setAccessToken('pcl_live_demo_8f42b9d1e7c0a3');
-    } else {
-      setEmail('alex.morgan@example.com');
-      setPassword('••••••••••••');
-    }
+    setLoginInfo(null);
+    setEmail('alex.morgan@example.com');
+    setPassword('••••••••••••');
+    if (tfaRequired) setTfaCode('482910');
   };
 
   const handleTriggerSync = () => {
@@ -312,41 +311,6 @@ export function GallerySimulator({
                   </p>
                 </div>
 
-                {/* Auth Mode */}
-                <label className="text-[11px] font-mono text-[#9A9AA0] mb-1.5">
-                  Authentication
-                </label>
-                <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-[#121212] border border-[#242424] mb-4">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setAuthMode('token');
-                      setLoginError(null);
-                    }}
-                    className={`py-2 px-2 rounded-md text-[11px] font-medium whitespace-nowrap transition-colors ${
-                      authMode === 'token'
-                        ? 'bg-[#FAFAFA] text-black'
-                        : 'text-[#9A9AA0] hover:text-[#FAFAFA]'
-                    }`}
-                  >
-                    Access Token
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setAuthMode('credentials');
-                      setLoginError(null);
-                    }}
-                    className={`py-2 px-2 rounded-md text-[11px] font-medium whitespace-nowrap transition-colors ${
-                      authMode === 'credentials'
-                        ? 'bg-[#FAFAFA] text-black'
-                        : 'text-[#9A9AA0] hover:text-[#FAFAFA]'
-                    }`}
-                  >
-                    Email & Password
-                  </button>
-                </div>
-
                 {/* Region */}
                 <label className="text-[11px] font-mono text-[#9A9AA0] mb-1.5">
                   pCloud Region
@@ -376,71 +340,76 @@ export function GallerySimulator({
                   </button>
                 </div>
 
-                {/* Credential Inputs */}
-                {authMode === 'token' ? (
-                  <div className="mb-4">
+                {/* Email & Password Inputs */}
+                <div className="space-y-3 mb-4">
+                  <div>
                     <div className="flex items-center justify-between mb-1.5">
-                      <label className="text-[11px] text-[#9A9AA0]">Access Token</label>
+                      <label className="text-[11px] text-[#9A9AA0]">Email</label>
                       <button
                         type="button"
                         onClick={handleDemoFill}
                         className="text-[11px] text-[#19A7CE] hover:underline whitespace-nowrap"
                       >
-                        Fill demo token
+                        Fill demo login
                       </button>
                     </div>
                     <input
-                      type="text"
-                      value={accessToken}
+                      type="email"
+                      value={email}
                       onChange={(e) => {
-                        setAccessToken(e.target.value);
+                        setEmail(e.target.value);
                         setLoginError(null);
                       }}
-                      placeholder="Paste pCloud OAuth token"
-                      className="w-full h-11 px-3 rounded-lg bg-[#121212] border border-[#242424] focus:border-[#19A7CE] focus:outline-none text-[12px] font-mono text-[#FAFAFA] placeholder:text-[#6E6E75]"
+                      placeholder="you@example.com"
+                      className="w-full h-11 px-3 rounded-lg bg-[#121212] border border-[#242424] focus:border-[#19A7CE] focus:outline-none text-[12px] text-[#FAFAFA] placeholder:text-[#6E6E75]"
                     />
-                    <p className="mt-1.5 text-[11px] text-[#6E6E75]">
-                      Recommended for accounts with 2FA enabled.
-                    </p>
                   </div>
-                ) : (
-                  <div className="space-y-3 mb-4">
+                  <div>
+                    <label className="block text-[11px] text-[#9A9AA0] mb-1.5">Password</label>
+                    <input
+                      type="password"
+                      value={password}
+                      onChange={(e) => {
+                        setPassword(e.target.value);
+                        setLoginError(null);
+                      }}
+                      placeholder="••••••••"
+                      className="w-full h-11 px-3 rounded-lg bg-[#121212] border border-[#242424] focus:border-[#19A7CE] focus:outline-none text-[12px] text-[#FAFAFA] placeholder:text-[#6E6E75]"
+                    />
+                  </div>
+                  {tfaRequired ? (
                     <div>
-                      <div className="flex items-center justify-between mb-1.5">
-                        <label className="text-[11px] text-[#9A9AA0]">Email</label>
-                        <button
-                          type="button"
-                          onClick={handleDemoFill}
-                          className="text-[11px] text-[#19A7CE] hover:underline whitespace-nowrap"
-                        >
-                          Fill demo login
-                        </button>
-                      </div>
+                      <label className="block text-[11px] text-[#9A9AA0] mb-1.5">
+                        2FA Verification Code
+                      </label>
                       <input
-                        type="email"
-                        value={email}
+                        type="text"
+                        inputMode="numeric"
+                        value={tfaCode}
                         onChange={(e) => {
-                          setEmail(e.target.value);
+                          setTfaCode(e.target.value.replace(/\D/g, '').slice(0, 8));
                           setLoginError(null);
                         }}
-                        placeholder="you@example.com"
-                        className="w-full h-11 px-3 rounded-lg bg-[#121212] border border-[#242424] focus:border-[#19A7CE] focus:outline-none text-[12px] text-[#FAFAFA] placeholder:text-[#6E6E75]"
+                        placeholder="6-digit code"
+                        className="w-full h-11 px-3 rounded-lg bg-[#121212] border border-[#242424] focus:border-[#19A7CE] focus:outline-none text-[12px] font-mono tabular-nums text-[#FAFAFA] placeholder:text-[#6E6E75]"
                       />
                     </div>
-                    <div>
-                      <label className="block text-[11px] text-[#9A9AA0] mb-1.5">Password</label>
-                      <input
-                        type="password"
-                        value={password}
-                        onChange={(e) => {
-                          setPassword(e.target.value);
-                          setLoginError(null);
-                        }}
-                        placeholder="••••••••"
-                        className="w-full h-11 px-3 rounded-lg bg-[#121212] border border-[#242424] focus:border-[#19A7CE] focus:outline-none text-[12px] text-[#FAFAFA] placeholder:text-[#6E6E75]"
-                      />
-                    </div>
-                  </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTfaRequired(true);
+                        setLoginInfo('Enter your 6-digit authenticator code.');
+                      }}
+                      className="text-[11px] text-[#19A7CE] hover:underline"
+                    >
+                      Have 2FA enabled? Enter a verification code
+                    </button>
+                  )}
+                </div>
+
+                {loginInfo && (
+                  <p className="mb-3 text-[11px] text-[#19A7CE]">{loginInfo}</p>
                 )}
 
                 {loginError && (
@@ -452,7 +421,11 @@ export function GallerySimulator({
                   disabled={isLoggingIn}
                   className="w-full h-12 rounded-lg bg-[#19A7CE] hover:bg-[#2BB8DF] text-black text-[13px] font-semibold transition-colors flex items-center justify-center whitespace-nowrap"
                 >
-                  {isLoggingIn ? 'Connecting via /userinfo…' : 'Connect & Sync'}
+                  {isLoggingIn
+                    ? 'Connecting via /userinfo…'
+                    : tfaRequired
+                      ? 'Verify & Connect'
+                      : 'Connect & Sync'}
                 </button>
                 <p className="mt-3 text-center text-[10px] font-mono text-[#6E6E75]">
                   EncryptedSharedPreferences · {regionHost}
