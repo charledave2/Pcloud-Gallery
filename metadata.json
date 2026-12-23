@@ -1,0 +1,6 @@
+{
+  "name": "pCloud Direct Gallery",
+  "description": "Generate a complete GitHub-Actions-ready native Kotlin Jetpack Compose Android project for pCloud Direct Gallery with an interactive OLED dark-mode simulator, source explorer, and ZIP exporter.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

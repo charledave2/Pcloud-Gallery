@@ -1,11 +1,14 @@
-<div align="center">
+# pCloud Direct Gallery (Android)
 
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
+Native Kotlin + Jetpack Compose OLED gallery client for pCloud with offline-first Room caching, incremental `/diff` sync, and permanent `thumb_{fileId}_{hash}` Coil caching.
 
-  <h1>Built with AI Studio</h2>
+## Toolchain
+- Package: `com.pcloud.directgallery`
+- SDK: `minSdk = 26`, `compileSdk = 34`, `targetSdk = 34`
+- JDK 17 · Gradle 8.7 · AGP 8.5.2 · Kotlin 2.0.0 · KSP 2.0.0-1.0.21
+- Thumbnails: `512x512` via `/getthumbslinks` with 500 MB Coil disk cache
 
-  <p>The fastest path from prompt to production with Gemini.</p>
-
-  <a href="https://aistudio.google.com/apps">Start building</a>
-
-</div>
+## Build APK via GitHub Actions
+1. Create a new GitHub repository and push all extracted files from this ZIP.
+2. Open the **Actions** tab and run **Build Android APK** (or push to `main`).
+3. When the job completes, download **pcloud-direct-gallery-debug** (`app-debug.apk`).

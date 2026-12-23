@@ -1,0 +1,6 @@
+-keepattributes Signature
+-keepattributes *Annotation*
+-keepclassmembers class com.pcloud.directgallery.data.api.** { *; }
+-keep class com.pcloud.directgallery.data.db.** { *; }
+-dontwarn okhttp3.**
+-dontwarn okio.**
