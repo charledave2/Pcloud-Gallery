@@ -128,12 +128,21 @@ fun FoldersScreen(
                 .padding(padding)
         ) {
             uiState.errorMessage?.let { msg ->
-                Text(
-                    text = msg,
-                    color = OledError,
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
-                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(OledSurface)
+                        .border(1.dp, OledError.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
+                        .padding(12.dp)
+                ) {
+                    Text(
+                        text = msg,
+                        color = OledError,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
             }
             uiState.statusMessage?.let { msg ->
                 Text(

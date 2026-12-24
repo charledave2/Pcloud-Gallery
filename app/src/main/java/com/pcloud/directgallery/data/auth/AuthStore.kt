@@ -23,8 +23,9 @@ class AuthStore(context: Context) {
     private val prefs: SharedPreferences = createEncryptedPrefs(context)
 
     fun saveSession(token: String, tokenKind: TokenKind, region: PCloudRegion, email: String) {
+        val cleanToken = token.trim().trim('"', '\'')
         prefs.edit()
-            .putString(KEY_TOKEN, token)
+            .putString(KEY_TOKEN, cleanToken)
             .putString(KEY_TOKEN_KIND, tokenKind.name)
             .putString(KEY_REGION, region.code)
             .putString(KEY_EMAIL, email)
@@ -32,7 +33,10 @@ class AuthStore(context: Context) {
     }
 
     fun getSession(): SavedSession? {
-        val token = prefs.getString(KEY_TOKEN, null)?.takeIf { it.isNotBlank() } ?: return null
+        val token = prefs.getString(KEY_TOKEN, null)
+            ?.trim()
+            ?.trim('"', '\'')
+            ?.takeIf { it.isNotBlank() } ?: return null
         val kindName = prefs.getString(KEY_TOKEN_KIND, TokenKind.OAUTH_ACCESS_TOKEN.name)
         val kind = runCatching { TokenKind.valueOf(kindName ?: TokenKind.OAUTH_ACCESS_TOKEN.name) }
             .getOrDefault(TokenKind.OAUTH_ACCESS_TOKEN)

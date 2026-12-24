@@ -8,6 +8,7 @@ import okhttp3.logging.HttpLoggingInterceptor
 import retrofit2.Retrofit
 import retrofit2.converter.gson.GsonConverterFactory
 import retrofit2.http.GET
+import retrofit2.http.Header
 import retrofit2.http.Query
 import java.util.concurrent.TimeUnit
 
@@ -47,10 +48,12 @@ interface PCloudApi {
 
     @GET("listfolder")
     suspend fun listFolder(
-        @Query("folderid") folderId: Long = 0L,
-        @Query("recursive") recursive: Int = 1,
+        @Query("folderid") folderId: Long? = null,
+        @Query("path") path: String? = null,
+        @Query("recursive") recursive: Int? = null,
         @Query("auth") authToken: String? = null,
-        @Query("access_token") accessToken: String? = null
+        @Query("access_token") accessToken: String? = null,
+        @Header("Cookie") cookieHeader: String? = null
     ): ListFolderResponse
 
     @GET("diff")
@@ -58,7 +61,8 @@ interface PCloudApi {
         @Query("diffid") diffId: Long? = null,
         @Query("last") last: Int? = null,
         @Query("auth") authToken: String? = null,
-        @Query("access_token") accessToken: String? = null
+        @Query("access_token") accessToken: String? = null,
+        @Header("Cookie") cookieHeader: String? = null
     ): DiffResponse
 
     @GET("getthumbslinks")
@@ -67,14 +71,16 @@ interface PCloudApi {
         @Query("size") size: String = GalleryConstants.THUMB_SIZE,
         @Query("crop") crop: Int = 1,
         @Query("auth") authToken: String? = null,
-        @Query("access_token") accessToken: String? = null
+        @Query("access_token") accessToken: String? = null,
+        @Header("Cookie") cookieHeader: String? = null
     ): ThumbLinksResponse
 
     @GET("getfilelink")
     suspend fun getFileLink(
         @Query("fileid") fileId: Long,
         @Query("auth") authToken: String? = null,
-        @Query("access_token") accessToken: String? = null
+        @Query("access_token") accessToken: String? = null,
+        @Header("Cookie") cookieHeader: String? = null
     ): FileLinkResponse
 }
 

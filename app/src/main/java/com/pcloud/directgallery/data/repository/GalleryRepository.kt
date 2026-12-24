@@ -45,6 +45,21 @@ class GalleryRepository(
 ) {
     private val dao = database.galleryDao()
 
+    private enum class AuthTransport {
+        AUTH_QUERY,
+        ACCESS_TOKEN_QUERY,
+        COOKIE_HEADER
+    }
+
+    private data class AuthHeaders(
+        val authToken: String? = null,
+        val accessToken: String? = null,
+        val cookieHeader: String? = null
+    )
+
+    @Volatile
+    private var preferredTransport: AuthTransport? = null
+
     fun getSavedSession(): SavedSession? = authStore.getSession()
 
     fun getSelectedRegion(): PCloudRegion = authStore.getRegion()
@@ -85,7 +100,7 @@ class GalleryRepository(
         hintedRegion: PCloudRegion? = null
     ): Result<SavedSession> = withContext(Dispatchers.IO) {
         runCatching {
-            val cleanToken = authToken.trim()
+            val cleanToken = authToken.trim().trim('"', '\'')
             require(cleanToken.isNotEmpty()) { "Empty session token." }
 
             val candidates = buildList {
@@ -244,6 +259,7 @@ class GalleryRepository(
     }
 
     suspend fun logout() = withContext(Dispatchers.IO) {
+        preferredTransport = null
         authStore.clearSession()
         thumbCache.clearEphemeralUrls()
         database.withTransaction {
@@ -278,30 +294,32 @@ class GalleryRepository(
         }
 
     private suspend fun performFullSync(session: SavedSession): SyncSummary {
-        val (authParam, accessParam) = authParams(session)
+        // Capture latest diff cursor best-effort before walking the folder tree
+        val cursorDiffId = fetchLatestDiffCursor(session)
 
-        // Capture latest diff cursor before walking the folder tree
-        val latestDiff = api.getDiff(
-            diffId = null,
-            last = 1,
-            authToken = authParam,
-            accessToken = accessParam
-        )
-        val cursorDiffId = if (latestDiff.result == 0) latestDiff.diffId else 0L
+        val rootResult = fetchRootWithFallbacks(session)
+        val foldersById = LinkedHashMap<Long, FolderEntity>()
+        val mediaById = LinkedHashMap<Long, MediaEntity>()
 
-        val rootResp = api.listFolder(
-            folderId = 0L,
-            recursive = 1,
-            authToken = authParam,
-            accessToken = accessParam
-        )
-        if (rootResp.result != 0 || rootResp.metadata == null) {
-            error(rootResp.error ?: "Failed to list pCloud root folder (code ${rootResp.result}).")
+        if (rootResult.wasRecursive) {
+            collectTree(
+                node = rootResult.metadata,
+                parentId = 0L,
+                folders = foldersById,
+                media = mediaById
+            )
+        } else {
+            walkFoldersBfs(
+                rootNode = rootResult.metadata,
+                headers = authHeaders(session, rootResult.transport),
+                usePathFallback = rootResult.usedPath,
+                folders = foldersById,
+                media = mediaById
+            )
         }
 
-        val folders = mutableListOf<FolderEntity>()
-        val media = mutableListOf<MediaEntity>()
-        collectTree(rootResp.metadata, parentId = 0L, folders = folders, media = media)
+        val folders = foldersById.values.toList()
+        val media = mediaById.values.toList()
 
         database.withTransaction {
             dao.clearFolders()
@@ -320,19 +338,199 @@ class GalleryRepository(
         return SyncSummary(mode = "Full", diffId = cursorDiffId, changedCount = media.size)
     }
 
+    private data class RootFetchSuccess(
+        val metadata: PCloudMetadata,
+        val transport: AuthTransport,
+        val wasRecursive: Boolean,
+        val usedPath: Boolean
+    )
+
+    private data class RootStrategy(
+        val label: String,
+        val transport: AuthTransport,
+        val folderId: Long?,
+        val path: String?,
+        val recursive: Int?
+    )
+
+    private suspend fun fetchLatestDiffCursor(session: SavedSession): Long {
+        val candidates = orderedTransports(session)
+        for (transport in candidates) {
+            val h = authHeaders(session, transport)
+            val resp = runCatching {
+                api.getDiff(
+                    diffId = null,
+                    last = 1,
+                    authToken = h.authToken,
+                    accessToken = h.accessToken,
+                    cookieHeader = h.cookieHeader
+                )
+            }.getOrNull()
+            if (resp != null && resp.result == 0) {
+                return resp.diffId
+            }
+        }
+        return 0L
+    }
+
+    private suspend fun fetchRootWithFallbacks(session: SavedSession): RootFetchSuccess {
+        val transports = orderedTransports(session)
+        val strategies = buildList {
+            for (transport in transports) {
+                add(RootStrategy("id0+rec(${transport.name})", transport, folderId = 0L, path = null, recursive = 1))
+                add(RootStrategy("id0(${transport.name})", transport, folderId = 0L, path = null, recursive = null))
+                add(RootStrategy("root(${transport.name})", transport, folderId = null, path = "/", recursive = null))
+                add(RootStrategy("root+rec(${transport.name})", transport, folderId = null, path = "/", recursive = 1))
+            }
+        }
+
+        val failures = mutableListOf<String>()
+        for (strategy in strategies) {
+            val h = authHeaders(session, strategy.transport)
+            val attempt = runCatching {
+                api.listFolder(
+                    folderId = strategy.folderId,
+                    path = strategy.path,
+                    recursive = strategy.recursive,
+                    authToken = h.authToken,
+                    accessToken = h.accessToken,
+                    cookieHeader = h.cookieHeader
+                )
+            }
+            val resp = attempt.getOrNull()
+            if (resp != null && resp.result == 0 && resp.metadata != null) {
+                preferredTransport = strategy.transport
+                return RootFetchSuccess(
+                    metadata = resp.metadata,
+                    transport = strategy.transport,
+                    wasRecursive = strategy.recursive == 1,
+                    usedPath = strategy.path != null
+                )
+            }
+
+            val errSummary = when {
+                resp != null -> "${strategy.label}=code ${resp.result}: ${resp.error.orEmpty().ifBlank { "no metadata" }}"
+                else -> "${strategy.label}=${attempt.exceptionOrNull()?.javaClass?.simpleName ?: "Error"}: ${attempt.exceptionOrNull()?.message.orEmpty().ifBlank { "request failed" }}"
+            }
+            failures.add(errSummary)
+        }
+
+        val detail = failures.distinct().take(4).joinToString(" | ")
+        error(
+            "Failed to list pCloud root [${session.region.host} · ${session.tokenKind.name} · len=${session.token.length}]: $detail"
+        )
+    }
+
+    private suspend fun walkFoldersBfs(
+        rootNode: PCloudMetadata,
+        headers: AuthHeaders,
+        usePathFallback: Boolean,
+        folders: MutableMap<Long, FolderEntity>,
+        media: MutableMap<Long, MediaEntity>
+    ) {
+        val visited = mutableSetOf<Long>()
+        val queue = ArrayDeque<Pair<Long, String>>()
+
+        fun ingestNode(node: PCloudMetadata, parentId: Long, enqueueChildren: Boolean) {
+            if (node.isDeleted) return
+            if (node.isFolder) {
+                val folderId = node.folderId ?: return
+                val folderPath = node.path ?: "/"
+                folders.putIfAbsent(
+                    folderId,
+                    FolderEntity(
+                        folderId = folderId,
+                        parentFolderId = parentId,
+                        name = if (folderId == 0L) "Root" else node.name.ifBlank { "Folder $folderId" },
+                        path = folderPath,
+                        modified = node.modified.orEmpty()
+                    )
+                )
+                node.contents?.forEach { child ->
+                    if (child.isDeleted) return@forEach
+                    if (child.isFolder) {
+                        val childId = child.folderId ?: return@forEach
+                        val childPath = child.path ?: "$folderPath/${child.name}".replace("//", "/")
+                        folders.putIfAbsent(
+                            childId,
+                            FolderEntity(
+                                folderId = childId,
+                                parentFolderId = folderId,
+                                name = if (childId == 0L) "Root" else child.name.ifBlank { "Folder $childId" },
+                                path = childPath,
+                                modified = child.modified.orEmpty()
+                            )
+                        )
+                        if (enqueueChildren && childId != 0L && childId !in visited) {
+                            queue.addLast(childId to childPath)
+                        }
+                    } else {
+                        child.toMediaEntityOrNull()?.let { entity ->
+                            media[entity.fileId] = entity
+                        }
+                    }
+                }
+            } else {
+                node.toMediaEntityOrNull()?.let { entity ->
+                    media[entity.fileId] = entity
+                }
+            }
+        }
+
+        val rootId = rootNode.folderId ?: 0L
+        visited.add(rootId)
+        ingestNode(rootNode, parentId = 0L, enqueueChildren = true)
+
+        while (queue.isNotEmpty()) {
+            val (folderId, folderPath) = queue.removeFirst()
+            if (!visited.add(folderId)) continue
+
+            val resp = runCatching {
+                if (usePathFallback && folderPath.startsWith("/")) {
+                    api.listFolder(
+                        path = folderPath,
+                        recursive = null,
+                        authToken = headers.authToken,
+                        accessToken = headers.accessToken,
+                        cookieHeader = headers.cookieHeader
+                    )
+                } else {
+                    api.listFolder(
+                        folderId = folderId,
+                        recursive = null,
+                        authToken = headers.authToken,
+                        accessToken = headers.accessToken,
+                        cookieHeader = headers.cookieHeader
+                    )
+                }
+            }.getOrNull()
+
+            // Skip locked/restricted subfolders (e.g., Crypto folder) without failing the whole sync
+            val meta = resp?.takeIf { it.result == 0 }?.metadata ?: continue
+            ingestNode(
+                node = meta,
+                parentId = meta.parentFolderId ?: 0L,
+                enqueueChildren = true
+            )
+        }
+    }
+
     private suspend fun performIncrementalDiff(
         session: SavedSession,
         lastDiffId: Long
     ): SyncSummary {
-        val (authParam, accessParam) = authParams(session)
+        val headers = authHeaders(session, preferredTransport ?: defaultTransport(session))
         val diffResp = api.getDiff(
             diffId = lastDiffId,
             last = null,
-            authToken = authParam,
-            accessToken = accessParam
+            authToken = headers.authToken,
+            accessToken = headers.accessToken,
+            cookieHeader = headers.cookieHeader
         )
         if (diffResp.result != 0) {
-            error(diffResp.error ?: "Failed to fetch /diff updates (code ${diffResp.result}).")
+            error(
+                "${diffResp.error.orEmpty().ifBlank { "Failed to fetch /diff updates" }} (code ${diffResp.result}) [${session.region.host}]"
+            )
         }
 
         var changed = 0
@@ -391,7 +589,7 @@ class GalleryRepository(
         val missing = thumbCache.filterUncachedKeys(items).distinctBy { it.first }
         if (missing.isEmpty()) return@withContext
 
-        val (authParam, accessParam) = authParams(session)
+        val headers = authHeaders(session, preferredTransport ?: defaultTransport(session))
         val hashByFileId = missing.toMap()
 
         missing.chunked(GalleryConstants.THUMB_BATCH_SIZE).forEach { batch ->
@@ -401,8 +599,9 @@ class GalleryRepository(
                     fileIds = fileIdsParam,
                     size = GalleryConstants.THUMB_SIZE,
                     crop = 1,
-                    authToken = authParam,
-                    accessToken = accessParam
+                    authToken = headers.authToken,
+                    accessToken = headers.accessToken,
+                    cookieHeader = headers.cookieHeader
                 )
             }.onSuccess { response ->
                 if (response.result == 0) {
@@ -423,14 +622,15 @@ class GalleryRepository(
     suspend fun resolveFullMediaLink(fileId: Long): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             val session = authStore.getSession() ?: error("Not signed in.")
-            val (authParam, accessParam) = authParams(session)
+            val headers = authHeaders(session, preferredTransport ?: defaultTransport(session))
             val response = api.getFileLink(
                 fileId = fileId,
-                authToken = authParam,
-                accessToken = accessParam
+                authToken = headers.authToken,
+                accessToken = headers.accessToken,
+                cookieHeader = headers.cookieHeader
             )
             if (response.result != 0) {
-                error(response.error ?: "Unable to resolve file link (code ${response.result}).")
+                error("${response.error.orEmpty().ifBlank { "Unable to resolve file link" }} (code ${response.result}).")
             }
             response.buildUrl() ?: error("pCloud returned an empty download link.")
         }
@@ -444,23 +644,43 @@ class GalleryRepository(
         return thumbCache.isCachedLocally(GalleryConstants.thumbCacheKey(fileId, hash))
     }
 
-    private fun authParams(session: SavedSession): Pair<String?, String?> {
+    private fun defaultTransport(session: SavedSession): AuthTransport {
         return when (session.tokenKind) {
-            TokenKind.SESSION_AUTH_TOKEN -> session.token to null
-            TokenKind.OAUTH_ACCESS_TOKEN -> null to session.token
+            TokenKind.SESSION_AUTH_TOKEN -> AuthTransport.AUTH_QUERY
+            TokenKind.OAUTH_ACCESS_TOKEN -> AuthTransport.ACCESS_TOKEN_QUERY
+        }
+    }
+
+    private fun orderedTransports(session: SavedSession): List<AuthTransport> {
+        return buildList {
+            preferredTransport?.let { add(it) }
+            add(defaultTransport(session))
+            add(AuthTransport.AUTH_QUERY)
+            add(AuthTransport.ACCESS_TOKEN_QUERY)
+            add(AuthTransport.COOKIE_HEADER)
+        }.distinct()
+    }
+
+    private fun authHeaders(session: SavedSession, transport: AuthTransport): AuthHeaders {
+        val clean = session.token.trim().trim('"', '\'')
+        return when (transport) {
+            AuthTransport.AUTH_QUERY -> AuthHeaders(authToken = clean)
+            AuthTransport.ACCESS_TOKEN_QUERY -> AuthHeaders(accessToken = clean)
+            AuthTransport.COOKIE_HEADER -> AuthHeaders(cookieHeader = "pcauth=$clean")
         }
     }
 
     private fun collectTree(
         node: PCloudMetadata,
         parentId: Long,
-        folders: MutableList<FolderEntity>,
-        media: MutableList<MediaEntity>
+        folders: MutableMap<Long, FolderEntity>,
+        media: MutableMap<Long, MediaEntity>
     ) {
         if (node.isDeleted) return
         if (node.isFolder) {
             val folderId = node.folderId ?: return
-            folders.add(
+            folders.putIfAbsent(
+                folderId,
                 FolderEntity(
                     folderId = folderId,
                     parentFolderId = parentId,
@@ -473,7 +693,9 @@ class GalleryRepository(
                 collectTree(child, parentId = folderId, folders = folders, media = media)
             }
         } else {
-            node.toMediaEntityOrNull()?.let { media.add(it) }
+            node.toMediaEntityOrNull()?.let { entity ->
+                media[entity.fileId] = entity
+            }
         }
     }
 
