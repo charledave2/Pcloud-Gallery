@@ -13,14 +13,21 @@ import java.util.concurrent.TimeUnit
 
 interface PCloudApi {
 
+    @GET("getdigest")
+    suspend fun getDigest(): DigestResponse
+
     @GET("userinfo")
     suspend fun loginWithCredentials(
         @Query("username") username: String,
-        @Query("password") password: String,
+        @Query("password") password: String? = null,
+        @Query("digest") digest: String? = null,
+        @Query("passworddigest") passwordDigest: String? = null,
         @Query("getauth") getAuth: Int = 1,
         @Query("logout") logout: Int = 0,
+        @Query("tfa_code") tfaCode: String? = null,
         @Query("code") code: String? = null,
-        @Query("trustdevice") trustDevice: Int? = null
+        @Query("trustdevice") trustDevice: Int? = null,
+        @Query("device") device: String = "pCloud Direct Gallery Android"
     ): UserInfoResponse
 
     @GET("tfa_login")
@@ -28,7 +35,8 @@ interface PCloudApi {
         @Query("tfatoken") tfaToken: String,
         @Query("code") code: String,
         @Query("getauth") getAuth: Int = 1,
-        @Query("trustdevice") trustDevice: Int = 1
+        @Query("trustdevice") trustDevice: Int = 1,
+        @Query("device") device: String = "pCloud Direct Gallery Android"
     ): UserInfoResponse
 
     @GET("userinfo")

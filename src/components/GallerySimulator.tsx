@@ -427,7 +427,22 @@ export function GallerySimulator({
                       ? 'Verify & Connect'
                       : 'Connect & Sync'}
                 </button>
-                <p className="mt-3 text-center text-[10px] font-mono text-[#6E6E75]">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLoginError(null);
+                    setLoginInfo(null);
+                    setIsLoggingIn(true);
+                    setTimeout(() => {
+                      setIsLoggingIn(false);
+                      setScreen('folders');
+                    }, 350);
+                  }}
+                  className="mt-2.5 w-full h-11 rounded-lg bg-transparent border border-[#2A2A2E] hover:border-[#19A7CE] text-[#FAFAFA] text-[12px] font-medium transition-colors flex items-center justify-center whitespace-nowrap"
+                >
+                  Sign in via pCloud Web (2FA Safe)
+                </button>
+                <p className="mt-2.5 text-center text-[10px] font-mono text-[#6E6E75]">
                   EncryptedSharedPreferences · {regionHost}
                 </p>
               </form>

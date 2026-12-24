@@ -14,6 +14,12 @@ data class UserInfoResponse(
     @SerializedName("usedquota") val usedQuota: Long = 0L
 )
 
+data class DigestResponse(
+    @SerializedName("result") val result: Int = 0,
+    @SerializedName("error") val error: String? = null,
+    @SerializedName("digest") val digest: String? = null
+)
+
 data class ListFolderResponse(
     @SerializedName("result") val result: Int = 0,
     @SerializedName("error") val error: String? = null,

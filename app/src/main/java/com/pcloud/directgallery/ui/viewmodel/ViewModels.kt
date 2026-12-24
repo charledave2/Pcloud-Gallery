@@ -27,6 +27,9 @@ data class AuthUiState(
     val tfaCode: String = "",
     val pendingTfaToken: String? = null,
     val infoMessage: String? = null,
+    val showWebLogin: Boolean = false,
+    val suggestWebLogin: Boolean = false,
+    val isVerifyingWebSession: Boolean = false,
     val isLoading: Boolean = false,
     val errorMessage: String? = null
 )
@@ -42,6 +45,7 @@ class AuthViewModel(private val repository: GalleryRepository) : ViewModel() {
             region = region,
             errorMessage = null,
             infoMessage = null,
+            suggestWebLogin = false,
             tfaRequired = false,
             tfaCode = "",
             pendingTfaToken = null
@@ -53,6 +57,7 @@ class AuthViewModel(private val repository: GalleryRepository) : ViewModel() {
             email = value,
             errorMessage = null,
             infoMessage = null,
+            suggestWebLogin = false,
             tfaRequired = false,
             tfaCode = "",
             pendingTfaToken = null
@@ -64,6 +69,7 @@ class AuthViewModel(private val repository: GalleryRepository) : ViewModel() {
             password = value,
             errorMessage = null,
             infoMessage = null,
+            suggestWebLogin = false,
             tfaRequired = false,
             tfaCode = "",
             pendingTfaToken = null
@@ -87,10 +93,59 @@ class AuthViewModel(private val repository: GalleryRepository) : ViewModel() {
         }
     }
 
+    fun openWebLogin() {
+        _uiState.update {
+            it.copy(
+                showWebLogin = true,
+                isVerifyingWebSession = false,
+                errorMessage = null,
+                infoMessage = null
+            )
+        }
+    }
+
+    fun closeWebLogin() {
+        _uiState.update {
+            it.copy(showWebLogin = false, isVerifyingWebSession = false)
+        }
+    }
+
+    fun onWebAuthCaptured(
+        token: String,
+        hintedRegion: PCloudRegion?,
+        onSuccess: () -> Unit
+    ) {
+        if (_uiState.value.isVerifyingWebSession) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isVerifyingWebSession = true) }
+            val result = repository.completeWebSessionLogin(token, hintedRegion)
+            result.onSuccess {
+                _uiState.update {
+                    it.copy(
+                        showWebLogin = false,
+                        isVerifyingWebSession = false,
+                        errorMessage = null,
+                        infoMessage = null
+                    )
+                }
+                onSuccess()
+            }.onFailure {
+                _uiState.update { it.copy(isVerifyingWebSession = false) }
+            }
+        }
+    }
+
     fun signIn(onSuccess: () -> Unit) {
         val state = _uiState.value
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, errorMessage = null, infoMessage = null) }
+            _uiState.update {
+                it.copy(
+                    isLoading = true,
+                    errorMessage = null,
+                    infoMessage = null,
+                    suggestWebLogin = false
+                )
+            }
             if (state.tfaRequired && state.tfaCode.isBlank()) {
                 _uiState.update {
                     it.copy(
@@ -118,6 +173,7 @@ class AuthViewModel(private val repository: GalleryRepository) : ViewModel() {
                         it.copy(
                             isLoading = false,
                             tfaRequired = true,
+                            suggestWebLogin = true,
                             pendingTfaToken = result.tfaToken,
                             infoMessage = result.message,
                             errorMessage = null
@@ -128,6 +184,7 @@ class AuthViewModel(private val repository: GalleryRepository) : ViewModel() {
                     _uiState.update {
                         it.copy(
                             isLoading = false,
+                            suggestWebLogin = result.suggestWebLogin,
                             errorMessage = result.message
                         )
                     }

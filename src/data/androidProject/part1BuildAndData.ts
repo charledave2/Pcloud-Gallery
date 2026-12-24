@@ -457,6 +457,12 @@ data class UserInfoResponse(
     @SerializedName("usedquota") val usedQuota: Long = 0L
 )
 
+data class DigestResponse(
+    @SerializedName("result") val result: Int = 0,
+    @SerializedName("error") val error: String? = null,
+    @SerializedName("digest") val digest: String? = null
+)
+
 data class ListFolderResponse(
     @SerializedName("result") val result: Int = 0,
     @SerializedName("error") val error: String? = null,
@@ -554,14 +560,21 @@ import java.util.concurrent.TimeUnit
 
 interface PCloudApi {
 
+    @GET("getdigest")
+    suspend fun getDigest(): DigestResponse
+
     @GET("userinfo")
     suspend fun loginWithCredentials(
         @Query("username") username: String,
-        @Query("password") password: String,
+        @Query("password") password: String? = null,
+        @Query("digest") digest: String? = null,
+        @Query("passworddigest") passwordDigest: String? = null,
         @Query("getauth") getAuth: Int = 1,
         @Query("logout") logout: Int = 0,
+        @Query("tfa_code") tfaCode: String? = null,
         @Query("code") code: String? = null,
-        @Query("trustdevice") trustDevice: Int? = null
+        @Query("trustdevice") trustDevice: Int? = null,
+        @Query("device") device: String = "pCloud Direct Gallery Android"
     ): UserInfoResponse
 
     @GET("tfa_login")
@@ -569,7 +582,8 @@ interface PCloudApi {
         @Query("tfatoken") tfaToken: String,
         @Query("code") code: String,
         @Query("getauth") getAuth: Int = 1,
-        @Query("trustdevice") trustDevice: Int = 1
+        @Query("trustdevice") trustDevice: Int = 1,
+        @Query("device") device: String = "pCloud Direct Gallery Android"
     ): UserInfoResponse
 
     @GET("userinfo")
@@ -1049,6 +1063,7 @@ import com.pcloud.directgallery.data.db.SyncStateEntity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
+import java.security.MessageDigest
 
 data class SyncSummary(
     val mode: String,
@@ -1062,7 +1077,10 @@ sealed interface CredentialLoginResult {
         val tfaToken: String?,
         val message: String
     ) : CredentialLoginResult
-    data class Error(val message: String) : CredentialLoginResult
+    data class Error(
+        val message: String,
+        val suggestWebLogin: Boolean = false
+    ) : CredentialLoginResult
 }
 
 class GalleryRepository(
@@ -1108,6 +1126,42 @@ class GalleryRepository(
             }
         }
 
+    suspend fun completeWebSessionLogin(
+        authToken: String,
+        hintedRegion: PCloudRegion? = null
+    ): Result<SavedSession> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleanToken = authToken.trim()
+            require(cleanToken.isNotEmpty()) { "Empty session token." }
+
+            val candidates = buildList {
+                if (hintedRegion != null) add(hintedRegion)
+                add(authStore.getRegion())
+                add(PCloudRegion.US)
+                add(PCloudRegion.EU)
+            }.distinct()
+
+            var lastError: String? = null
+            for (region in candidates) {
+                authStore.setRegion(region)
+                val info = runCatching { api.getUserInfo(authToken = cleanToken) }.getOrNull()
+                if (info != null && info.result == 0 && !info.email.isNullOrBlank()) {
+                    val session = SavedSession(
+                        token = cleanToken,
+                        tokenKind = TokenKind.SESSION_AUTH_TOKEN,
+                        region = region,
+                        email = info.email
+                    )
+                    authStore.saveSession(session.token, session.tokenKind, session.region, session.email)
+                    return@runCatching session
+                } else if (info?.error != null) {
+                    lastError = info.error
+                }
+            }
+            error(lastError ?: "Could not verify captured pCloud session.")
+        }
+    }
+
     suspend fun loginWithCredentials(
         email: String,
         password: String,
@@ -1125,7 +1179,6 @@ class GalleryRepository(
         authStore.setRegion(region)
 
         try {
-            // If we have a pending tfatoken from the first step, try /tfa_login first.
             val response = if (!pendingTfaToken.isNullOrBlank() && cleanCode != null) {
                 val tfaResp = runCatching {
                     api.loginWithTfaToken(
@@ -1139,24 +1192,10 @@ class GalleryRepository(
                 if (tfaResp != null && tfaResp.result == 0 && !tfaResp.auth.isNullOrBlank()) {
                     tfaResp
                 } else {
-                    api.loginWithCredentials(
-                        username = cleanEmail,
-                        password = password,
-                        getAuth = 1,
-                        logout = 0,
-                        code = cleanCode,
-                        trustDevice = 1
-                    )
+                    loginViaDigestOrPassword(cleanEmail, password, cleanCode)
                 }
             } else {
-                api.loginWithCredentials(
-                    username = cleanEmail,
-                    password = password,
-                    getAuth = 1,
-                    logout = 0,
-                    code = cleanCode,
-                    trustDevice = if (cleanCode != null) 1 else null
-                )
+                loginViaDigestOrPassword(cleanEmail, password, cleanCode)
             }
 
             if (response.result == 0 && !response.auth.isNullOrBlank()) {
@@ -1177,26 +1216,66 @@ class GalleryRepository(
             if (needsTwoFactor && cleanCode == null) {
                 return@withContext CredentialLoginResult.TwoFactorRequired(
                     tfaToken = returnedTfaToken,
-                    message = "Two-factor authentication is enabled. Enter your 6-digit verification code."
+                    message = "Two-factor authentication or browser verification required (code \${response.result}). Enter your 6-digit code or use Sign in via pCloud Web."
                 )
             }
 
             if (needsTwoFactor && cleanCode != null) {
                 return@withContext CredentialLoginResult.Error(
-                    if (errorText.isNotBlank()) errorText
-                    else "Invalid 2FA code. Check your authenticator app and try again."
+                    message = "pCloud rejected direct API login (error \${response.result}: \${errorText.ifBlank { "verification code required" }}). Use 'Sign in via pCloud Web' below to complete 2FA cleanly.",
+                    suggestWebLogin = true
                 )
             }
 
             return@withContext CredentialLoginResult.Error(
-                if (errorText.isNotBlank()) errorText
-                else "Invalid credentials (code \${response.result})."
+                message = if (errorText.isNotBlank()) "$errorText (code \${response.result})"
+                else "Invalid credentials (code \${response.result}).",
+                suggestWebLogin = response.result == 1022
             )
         } catch (err: Exception) {
             return@withContext CredentialLoginResult.Error(
-                err.message ?: "Unable to connect to \${region.host}."
+                message = err.message ?: "Unable to connect to \${region.host}.",
+                suggestWebLogin = false
             )
         }
+    }
+
+    private suspend fun loginViaDigestOrPassword(
+        email: String,
+        password: String,
+        tfaCode: String?
+    ) = run {
+        val digestResp = runCatching { api.getDigest() }.getOrNull()
+        val digest = digestResp?.takeIf { it.result == 0 }?.digest
+        if (!digest.isNullOrBlank()) {
+            val passwordDigest = sha1Hex(password + sha1Hex(email.lowercase()) + digest)
+            api.loginWithCredentials(
+                username = email,
+                password = null,
+                digest = digest,
+                passwordDigest = passwordDigest,
+                getAuth = 1,
+                logout = 0,
+                tfaCode = tfaCode,
+                code = tfaCode,
+                trustDevice = if (tfaCode != null) 1 else null
+            )
+        } else {
+            api.loginWithCredentials(
+                username = email,
+                password = password,
+                getAuth = 1,
+                logout = 0,
+                tfaCode = tfaCode,
+                code = tfaCode,
+                trustDevice = if (tfaCode != null) 1 else null
+            )
+        }
+    }
+
+    private fun sha1Hex(input: String): String {
+        val bytes = MessageDigest.getInstance("SHA-1").digest(input.toByteArray(Charsets.UTF_8))
+        return bytes.joinToString("") { "%02x".format(it) }
     }
 
     private fun isTwoFactorResponse(result: Int, errorText: String, tfaToken: String?): Boolean {
